@@ -225,7 +225,11 @@ def norm_date(s):
 
 def parse_bartc_schedule():
     """
-    Парсер расписания Барановичского технологического колледжа
+    Парсер расписания Барановичского технологического колледжа.
+    Ищет таблицу по заголовкам (Дата / Группа / Пара), а не по id,
+    потому что DataTables может менять разметку.
+    Если таблица не найдена в HTML — значит данные подгружаются через JS,
+    и нужен Playwright (см. комментарий в конце функции).
     """
     urls = [
         "https://bartc.by/index.php/ru/obuchayushchemusya/dnevnoe-otdelenie/tekushchee-raspisanie",
@@ -236,63 +240,76 @@ def parse_bartc_schedule():
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
     }
 
-    response = None
-    used_url = None
     for url in urls:
         try:
             print(f"📡 Загрузка страницы: {url}")
-            r = requests.get(url, headers=headers, timeout=15)
+            r = requests.get(url, headers=headers, timeout=20)
             r.raise_for_status()
-            response = r
-            used_url = url
-            break
+            r.encoding = r.apparent_encoding or r.encoding or 'utf-8'
+            print(f"HTTP {r.status_code}, bytes={len(r.content)}, encoding={r.encoding}")
+
+            soup = BeautifulSoup(r.text, 'html.parser')
+
+            # Ищем ВСЕ таблицы и берём ту, где есть нужные заголовки
+            tables = soup.find_all('table')
+            print(f"Найдено таблиц на странице: {len(tables)}")
+
+            target_table = None
+            for t in tables:
+                headers_text = ' '.join(th.get_text(strip=True) for th in t.find_all('th'))
+                if 'Дата' in headers_text and 'Группа' in headers_text and 'Пара' in headers_text:
+                    target_table = t
+                    break
+
+            if not target_table:
+                print(f"❌ Таблица с расписанием не найдена на {url}")
+                continue
+
+            # Парсим строки
+            tbody = target_table.find('tbody')
+            rows = tbody.find_all('tr') if tbody else target_table.find_all('tr')[1:]
+
+            schedule_data = []
+            for row in rows:
+                cells = row.find_all('td')
+                if len(cells) >= 7:
+                    lesson = {
+                        'date': cells[0].get_text(strip=True),
+                        'group': cells[1].get_text(strip=True),
+                        'pair_number': cells[2].get_text(strip=True),
+                        'subject': cells[3].get_text(strip=True),
+                        'teacher': cells[4].get_text(strip=True),
+                        'room': cells[5].get_text(strip=True),
+                        'subgroup': cells[6].get_text(strip=True)
+                    }
+                    schedule_data.append(lesson)
+
+            if schedule_data:
+                groups_found = sorted(set(item['group'] for item in schedule_data))
+                print(f"✅ Загружено {len(schedule_data)} записей с {url}")
+                print(f"👥 Группы в расписании: {groups_found}")
+                return schedule_data
+            else:
+                print(f"⚠️ Таблица найдена, но строк с данными нет на {url}")
+
         except Exception as e:
-            print(f"⚠️ Не удалось загрузить {url}: {e}")
+            print(f"⚠️ Ошибка при загрузке {url}: {e}")
 
-    if response is None:
-        print("❌ Не удалось загрузить страницу ни по одному адресу")
-        return None
-
-    # Не форсируем utf-8 — берём определённую кодировку
-    response.encoding = response.apparent_encoding or response.encoding or 'utf-8'
-    print(f"HTTP {response.status_code}, bytes={len(response.content)}, encoding={response.encoding}, url={used_url}")
-
-    try:
-        soup = BeautifulSoup(response.text, 'html.parser')
-
-        # Ищем таблицу по id, с фолбэком на первую таблицу
-        table = soup.find('table', id='at_107') or soup.find('table')
-
-        if not table:
-            print("❌ Таблица с расписанием не найдена")
-            return None
-
-        rows_all = table.find_all('tr')
-        print(f"table found: True, rows: {len(rows_all)}")
-
-        schedule_data = []
-        rows = rows_all[1:]  # пропускаем заголовок
-
-        for row in rows:
-            cells = row.find_all('td')
-            if len(cells) >= 7:
-                lesson = {
-                    'date': cells[0].get_text(strip=True),
-                    'group': cells[1].get_text(strip=True),
-                    'pair_number': cells[2].get_text(strip=True),
-                    'subject': cells[3].get_text(strip=True),
-                    'teacher': cells[4].get_text(strip=True),
-                    'room': cells[5].get_text(strip=True),
-                    'subgroup': cells[6].get_text(strip=True)
-                }
-                schedule_data.append(lesson)
-
-        print(f"✅ Успешно загружено {len(schedule_data)} записей")
-        return schedule_data
-
-    except Exception as e:
-        print(f"❌ Ошибка при парсинге: {e}")
-        return None
+    print("❌ Не удалось получить расписание ни по одному адресу")
+    # Если таблица так и не нашлась в HTML — данные рендерятся через JS.
+    # В этом случае нужен Playwright:
+    #
+    # from playwright.sync_api import sync_playwright
+    # with sync_playwright() as p:
+    #     browser = p.chromium.launch(headless=True)
+    #     page = browser.new_page()
+    #     page.goto(url, wait_until="networkidle", timeout=30000)
+    #     page.wait_for_selector("table tbody tr", timeout=15000)
+    #     html = page.content()
+    #     browser.close()
+    # soup = BeautifulSoup(html, 'html.parser')
+    #
+    return None
 
 def get_schedule_from_site(group_name):
     """
@@ -960,7 +977,6 @@ if __name__ == "__main__":
         bot.remove_webhook()
         print("🧹 Webhook удалён (если был)")
         time.sleep(1)
-        # drop_pending_updates=True очищает очередь обновлений на стороне Telegram
         bot.delete_webhook(drop_pending_updates=True)
         print("🧹 Очередь обновлений очищена")
         time.sleep(1)
