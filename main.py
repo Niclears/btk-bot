@@ -214,34 +214,65 @@ def get_user_group(user_id):
 
 init_db()
 
-# ---------- ПАРСИНГ РАСПИСАНИЯ (ТВОЙ КОД) ----------
+# ---------- ПАРСИНГ РАСПИСАНИЯ ----------
+def norm(s):
+    """Нормализация строк для сравнения: без пробелов, в нижнем регистре"""
+    return (s or '').strip().lower().replace(' ', '')
+
+def norm_date(s):
+    """Нормализация даты: без точек, в нижнем регистре"""
+    return (s or '').lower().replace('.', '').strip()
+
 def parse_bartc_schedule():
     """
     Парсер расписания Барановичского технологического колледжа
     """
-    url = "https://www.bartc.by/index.php/ru/obuchayushchemusya/dnevnoe-otdelenie/tekushchee-raspisanie"
-    
+    urls = [
+        "https://bartc.by/index.php/ru/obuchayushchemusya/dnevnoe-otdelenie/tekushchee-raspisanie",
+        "https://www.bartc.by/index.php/ru/obuchayushchemusya/dnevnoe-otdelenie/tekushchee-raspisanie",
+    ]
+
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
     }
-    
+
+    response = None
+    used_url = None
+    for url in urls:
+        try:
+            print(f"📡 Загрузка страницы: {url}")
+            r = requests.get(url, headers=headers, timeout=15)
+            r.raise_for_status()
+            response = r
+            used_url = url
+            break
+        except Exception as e:
+            print(f"⚠️ Не удалось загрузить {url}: {e}")
+
+    if response is None:
+        print("❌ Не удалось загрузить страницу ни по одному адресу")
+        return None
+
+    # Не форсируем utf-8 — берём определённую кодировку
+    response.encoding = response.apparent_encoding or response.encoding or 'utf-8'
+    print(f"HTTP {response.status_code}, bytes={len(response.content)}, encoding={response.encoding}, url={used_url}")
+
     try:
-        print(f"📡 Загрузка страницы: {url}")
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
-        response.encoding = 'utf-8'
-        
         soup = BeautifulSoup(response.text, 'html.parser')
-        
-        table = soup.find('table')
-        
+
+        # Ищем таблицу по id, с фолбэком на первую таблицу
+        table = soup.find('table', id='at_107') or soup.find('table')
+
         if not table:
             print("❌ Таблица с расписанием не найдена")
             return None
-        
+
+        rows_all = table.find_all('tr')
+        print(f"table found: True, rows: {len(rows_all)}")
+
         schedule_data = []
-        rows = table.find_all('tr')[1:]
-        
+        rows = rows_all[1:]  # пропускаем заголовок
+
         for row in rows:
             cells = row.find_all('td')
             if len(cells) >= 7:
@@ -255,10 +286,10 @@ def parse_bartc_schedule():
                     'subgroup': cells[6].get_text(strip=True)
                 }
                 schedule_data.append(lesson)
-        
+
         print(f"✅ Успешно загружено {len(schedule_data)} записей")
         return schedule_data
-        
+
     except Exception as e:
         print(f"❌ Ошибка при парсинге: {e}")
         return None
@@ -270,16 +301,17 @@ def get_schedule_from_site(group_name):
     print(f"\n{'='*50}")
     print(f"🔍 ИЩУ РАСПИСАНИЕ для группы: {group_name}")
     print(f"{'='*50}")
-    
+
     all_schedule = parse_bartc_schedule()
-    
+
     if not all_schedule:
         print("❌ Не удалось получить расписание")
         return []
-    
+
     result = []
+    target = norm(group_name)
     for item in all_schedule:
-        if item['group'] == group_name:
+        if norm(item['group']) == target:
             result.append({
                 'date': item['date'],
                 'lesson_num': item['pair_number'],
@@ -287,8 +319,8 @@ def get_schedule_from_site(group_name):
                 'teacher': item['teacher'],
                 'room': item['room']
             })
-    
-    result.sort(key=lambda x: (x['date'], int(x['lesson_num']) if x['lesson_num'].isdigit() else 0))
+
+    result.sort(key=lambda x: (norm_date(x['date']), int(x['lesson_num']) if x['lesson_num'].isdigit() else 0))
     print(f"✅ Найдено {len(result)} занятий для группы {group_name}")
     return result
 
@@ -297,7 +329,7 @@ def get_all_groups_schedule():
     all_schedule = parse_bartc_schedule()
     if not all_schedule:
         return []
-    
+
     result = []
     for item in all_schedule:
         result.append({
@@ -308,7 +340,7 @@ def get_all_groups_schedule():
             'teacher': item['teacher'],
             'room': item['room']
         })
-    
+
     return result
 
 def get_schedule_hash():
@@ -331,19 +363,19 @@ def notify_all_users():
             print("📭 Нет подписчиков для уведомления")
             return
         users_to_notify = list(subscribed_users)
-    
+
     message = (
         "🔔 <b>ОБНОВЛЕНИЕ РАСПИСАНИЯ!</b>\n\n"
         "На сайте колледжа появились изменения.\n"
         "Нажми 📚 Неделя, чтобы посмотреть обновлённое расписание.\n\n"
         f"📅 <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>"
     )
-    
+
     success = 0
     failed = 0
-    
+
     print(f"📨 Отправка уведомлений {len(users_to_notify)} подписчикам...")
-    
+
     for user_id in users_to_notify:
         try:
             bot.send_message(user_id, message, parse_mode='HTML')
@@ -355,62 +387,62 @@ def notify_all_users():
                 remove_subscriber(user_id)
                 print(f"🗑️ Пользователь {user_id} удалён из подписчиков")
             failed += 1
-    
+
     print(f"📨 Уведомления: {success} отправлено, {failed} ошибок")
 
 def check_schedule_updates():
     """Проверяет обновления расписания"""
     global previous_schedule_hash
-    
+
     print(f"\n{'='*50}")
     print(f"🔄 Проверка обновлений расписания ({datetime.now().strftime('%H:%M')})")
-    
+
     try:
         current_hash = get_schedule_hash()
-        
+
         if not current_hash:
             print("❌ Не удалось получить хеш")
             return
-        
+
         if previous_schedule_hash and current_hash != previous_schedule_hash:
             print("✅ ИЗМЕНЕНИЯ ОБНАРУЖЕНЫ!")
             save_hash(current_hash)
-            
+
             if NOTIFICATIONS_ENABLED:
                 notify_all_users()
         else:
             print("ℹ️ Изменений нет")
-        
+
         previous_schedule_hash = current_hash
         print(f"✅ Текущий хеш: {current_hash[:8]}...")
-        
+
     except Exception as e:
         print(f"❌ Ошибка: {e}")
-    
+
     print('='*50)
 
 def start_scheduler():
     """Запускает планировщик проверки расписания"""
     scheduler = BackgroundScheduler()
-    
+
     scheduler.add_job(
         check_schedule_updates,
         trigger=CronTrigger(minute='*/20', hour='9-20'),
         id='schedule_checker',
         replace_existing=True
     )
-    
+
     scheduler.add_job(
         check_schedule_updates,
         trigger='date',
         id='initial_check'
     )
-    
+
     scheduler.start()
     print("⏰ Планировщик проверки расписания запущен")
     print("⏰ Режим работы: каждые 20 минут с 9:00 до 20:00")
     print(f"👥 Уведомления будут приходить всем подписчикам")
-    
+
     return scheduler
 
 # ---------- РАСПИСАНИЕ ЗВОНКОВ ----------
@@ -420,7 +452,7 @@ def get_bell_schedule(day_of_week):
         4: "ПЯТНИЦА", 5: "СУББОТА", 6: "ВОСКРЕСЕНЬЕ"
     }
     day_name = days.get(day_of_week, "")
-    
+
     mon_wed_fri = [
         ("1 пара", "8.00 – 8.45", "8.55 – 9.40"),
         ("2 пара", "9.50 – 10.35", "11.00 – 11.45"),
@@ -429,7 +461,7 @@ def get_bell_schedule(day_of_week):
         ("5 пара", "16.00 – 16.45", "16.55 – 17.40"),
         ("6 пара", "17.50 – 18.35", "18.45 – 19.30")
     ]
-    
+
     tuesday = [
         ("1 пара", "8.00 – 8.45", "8.55 – 9.40"),
         ("2 пара", "9.50 – 10.35", "11.00 – 11.45"),
@@ -438,7 +470,7 @@ def get_bell_schedule(day_of_week):
         ("5 пара", "16.55 – 17.40", "17.50 – 18.35"),
         ("6 пара", "18.45 – 19.30", "19.40 – 20.25")
     ]
-    
+
     thursday = [
         ("1 пара", "8.00 – 8.45", "8.55 – 9.40"),
         ("2 пара", "9.50 – 10.35", "11.00 – 11.45"),
@@ -447,7 +479,7 @@ def get_bell_schedule(day_of_week):
         ("5 пара", "16.35 – 17.20", "17.30 – 18.15"),
         ("6 пара", "18.25 – 19.10", "19.20 – 20.05")
     ]
-    
+
     saturday = [
         ("1 пара", "8.00 – 8.45", "8.55 – 9.40"),
         ("2 пара", "9.50 – 10.35", "10.45 – 11.30"),
@@ -455,7 +487,7 @@ def get_bell_schedule(day_of_week):
         ("4 пара", "13.35 – 14.20", "14.30 – 15.15"),
         ("5 пара", "15.25 – 16.10", "16.20 – 17.05")
     ]
-    
+
     if day_of_week in [0, 2, 4]:
         schedule = mon_wed_fri
         special = ""
@@ -470,12 +502,12 @@ def get_bell_schedule(day_of_week):
         special = ""
     else:
         return "🎉 Воскресенье - выходной день!"
-    
+
     text = f"🔔 <b>РАСПИСАНИЕ ЗВОНКОВ</b>\n📅 <b>{day_name}</b>\n══════════════════════\n\n"
-    
+
     for lesson, first, second in schedule:
         text += f"<b>{lesson}:</b>\n  ⏱️ <b>{first}</b> (1 подгруппа)\n  ⏱️ <b>{second}</b> (2 подгруппа)\n\n"
-    
+
     text += special + "══════════════════════"
     return text
 
@@ -488,7 +520,7 @@ def get_lesson_time(lesson_num, day_of_week):
                 4: "14.45 – 16.25", 5: "16.35 – 18.15", 6: "18.25 – 20.05"}
     saturday = {1: "8.00 – 9.40", 2: "9.50 – 11.30", 3: "11.50 – 13.25",
                 4: "13.35 – 15.15", 5: "15.25 – 17.05"}
-    
+
     if day_of_week in [0, 2, 4]:
         return mon_wed_fri.get(lesson_num)
     elif day_of_week == 1:
@@ -502,7 +534,7 @@ def get_lesson_time(lesson_num, day_of_week):
 def format_schedule_with_day(schedule, group_name, target_day, period_name):
     if not schedule:
         return f"😕 Нет расписания для группы {group_name}"
-    
+
     days_ru = {
         0: "ПОНЕДЕЛЬНИК",
         1: "ВТОРНИК", 
@@ -512,43 +544,43 @@ def format_schedule_with_day(schedule, group_name, target_day, period_name):
         5: "СУББОТА",
         6: "ВОСКРЕСЕНЬЕ"
     }
-    
+
     text = f"📚 <b>РАСПИСАНИЕ {period_name}</b>\n"
     text += f"👥 <b>Группа {group_name}</b>\n"
     if period_name in ["СЕГОДНЯ", "ЗАВТРА"]:
         text += f"📅 <b>{days_ru[target_day]}</b>\n"
     text += "══════════════════════\n"
-    
+
     dates = {}
     for item in schedule:
         if item['date'] not in dates:
             dates[item['date']] = []
         dates[item['date']].append(item)
-    
+
     total_count = 0
-    
+
     for date in sorted(dates.keys()):
         text += f"\n📅 <b>{date}</b>\n"
         text += "──────────────────\n"
         sorted_items = sorted(dates[date], key=lambda x: int(x['lesson_num']) if x['lesson_num'].isdigit() else 0)
-        
+
         for item in sorted_items:
             total_count += 1
             text += f"<b>{item['lesson_num']} пара:</b>\n"
             text += f"📖 <b>{item['subject']}</b>\n"
             text += f"👨‍🏫 {item['teacher']}\n"
             text += f"🚪 Кабинет: {item['room']}\n"
-            
+
             if item['lesson_num'].isdigit():
                 lesson_time = get_lesson_time(int(item['lesson_num']), target_day)
                 if lesson_time:
                     text += f"⏱️ {lesson_time}\n"
-            
+
             text += "\n"
-    
+
     text += "══════════════════════\n"
     text += f"📊 <b>Всего пар:</b> {total_count}"
-    
+
     return text
 
 # ---------- КОМАНДЫ БОТА ----------
@@ -558,10 +590,10 @@ def show_subscription_menu(message):
     btn2 = telebot.types.InlineKeyboardButton("❌ Отписаться", callback_data='unsubscribe')
     btn3 = telebot.types.InlineKeyboardButton("📊 Статус", callback_data='status')
     markup.add(btn1, btn2, btn3)
-    
+
     with subscribers_lock:
         status = "✅ Подписан" if message.chat.id in subscribed_users else "❌ Не подписан"
-    
+
     bot.send_message(
         message.chat.id,
         f"📢 <b>Управление подпиской</b>\n\n"
@@ -605,24 +637,24 @@ def start(message):
 @bot.message_handler(commands=['subscribe'])
 def subscribe(message):
     user_id = message.chat.id
-    
+
     with subscribers_lock:
         if user_id in subscribed_users:
             bot.send_message(user_id, "ℹ️ Ты уже подписан на уведомления!", parse_mode='HTML')
             return
-    
+
     save_subscriber(user_id)
     bot.send_message(user_id, "✅ <b>Ты подписан на уведомления!</b>\n\nЯ буду присылать сообщение, когда расписание обновится.\n", parse_mode='HTML')
 
 @bot.message_handler(commands=['unsubscribe'])
 def unsubscribe(message):
     user_id = message.chat.id
-    
+
     with subscribers_lock:
         if user_id not in subscribed_users:
             bot.send_message(user_id, "ℹ️ Ты не подписан на уведомления.", parse_mode='HTML')
             return
-    
+
     remove_subscriber(user_id)
     bot.send_message(user_id, "❌ <b>Ты отписан от уведомлений.</b>\n\nЕсли захочешь снова подписаться, нажми /subscribe", parse_mode='HTML')
 
@@ -631,10 +663,10 @@ def stats(message):
     if message.chat.id != YOUR_USER_ID:
         bot.send_message(message.chat.id, "❌ Эта команда только для администратора")
         return
-    
+
     with subscribers_lock:
         count = len(subscribed_users)
-    
+
     bot.send_message(
         message.chat.id,
         f"📊 <b>Статистика</b>\n\n👥 Подписчиков: {count}\n🔔 Уведомления: {'ВКЛЮЧЕНЫ' if NOTIFICATIONS_ENABLED else 'ВЫКЛЮЧЕНЫ'}",
@@ -644,7 +676,7 @@ def stats(message):
 @bot.callback_query_handler(func=lambda call: True)
 def callback_handler(call):
     user_id = call.message.chat.id
-    
+
     if call.data == 'subscribe':
         with subscribers_lock:
             if user_id in subscribed_users:
@@ -653,7 +685,7 @@ def callback_handler(call):
             subscribed_users.add(user_id)
         save_subscriber(user_id)
         bot.answer_callback_query(call.id, "✅ Ты подписан!")
-        
+
     elif call.data == 'unsubscribe':
         with subscribers_lock:
             if user_id not in subscribed_users:
@@ -662,15 +694,15 @@ def callback_handler(call):
             subscribed_users.remove(user_id)
         remove_subscriber(user_id)
         bot.answer_callback_query(call.id, "❌ Ты отписался")
-        
+
     elif call.data == 'status':
         with subscribers_lock:
             status = "✅ Подписан" if user_id in subscribed_users else "❌ Не подписан"
         bot.answer_callback_query(call.id, status)
-    
+
     with subscribers_lock:
         status = "✅ Подписан" if user_id in subscribed_users else "❌ Не подписан"
-    
+
     try:
         bot.edit_message_text(
             f"📢 <b>Управление подпиской</b>\n\nТекущий статус: {status}\n\n🔔 При изменении расписания ты будешь получать уведомление.",
@@ -700,10 +732,14 @@ def handle_message(message):
     elif text == '📢 Подписка':
         show_subscription_menu(message)
     else:
-        if save_user_group(user_id, text):
+        group_name = (text or '').strip()
+        if not group_name:
+            bot.send_message(user_id, "❌ Отправь номер группы (например, 301)")
+            return
+        if save_user_group(user_id, group_name):
             bot.send_message(
                 user_id,
-                f"✅ <b>Группа {text} сохранена!</b>\n\nТеперь нажимай кнопки для просмотра расписания",
+                f"✅ <b>Группа {group_name} сохранена!</b>\n\nТеперь нажимай кнопки для просмотра расписания",
                 parse_mode='HTML'
             )
         else:
@@ -743,11 +779,11 @@ def show_schedule(message, period):
         time.tzset()
     except:
         pass
-    
-    group = get_user_group(message.chat.id)
-    
+
+    group = (get_user_group(message.chat.id) or '').strip()
+
     if not group:
-        bot.send_message(message.chat.id, "❌ Сначала отправь номер группы")
+        bot.send_message(message.chat.id, "❌ Сначала отправь номер группы (например, 301)")
         return
 
     msg = bot.send_message(message.chat.id, f"🔍 <b>Ищу расписание для группы {group}...</b>", parse_mode='HTML')
@@ -757,39 +793,39 @@ def show_schedule(message, period):
     if schedule:
         print(f"\n{'='*50}")
         print(f"📊 ВСЕГО НАЙДЕНО: {len(schedule)} занятий для группы {group}")
-        
+
         all_dates = sorted(set([item['date'] for item in schedule]))
         print(f"📅 Даты в расписании: {all_dates}")
-        
+
         now = datetime.now()
-        
+
         months_ru = {
             1: 'янв', 2: 'фев', 3: 'март', 4: 'апр', 5: 'мая', 6: 'июн',
             7: 'июл', 8: 'авг', 9: 'сен', 10: 'окт', 11: 'ноя', 12: 'дек'
         }
-        
+
         today_str = f"{now.day:02d}-{months_ru[now.month]}"
         tomorrow_str = f"{(now + timedelta(days=1)).day:02d}-{months_ru[(now + timedelta(days=1)).month]}"
-        
+
         print(f"📅 Сегодня (ищем): {today_str}")
         print(f"📅 Завтра (ищем): {tomorrow_str}")
-        
+
         today_weekday = now.weekday()
-        
+
         if period == 'today':
             target_day = today_weekday
             period_name = "СЕГОДНЯ"
             target_date = today_str
-            
+
             print(f"🔍 Ищем дату: {target_date}")
-            
+
             filtered_schedule = []
             for item in schedule:
-                if item['date'].lower() == target_date.lower():
+                if norm_date(item['date']) == norm_date(target_date):
                     filtered_schedule.append(item)
-            
+
             print(f"✅ Найдено сегодня: {len(filtered_schedule)}")
-            
+
             if not filtered_schedule:
                 dates_list = "\n".join(all_dates[:10])
                 bot.edit_message_text(
@@ -802,23 +838,23 @@ def show_schedule(message, period):
                     parse_mode='HTML'
                 )
                 return
-            
+
             text = format_schedule_with_day(filtered_schedule, group, target_day, period_name)
-            
+
         elif period == 'tomorrow':
             target_day = (today_weekday + 1) % 7
             period_name = "ЗАВТРА"
             target_date = tomorrow_str
-            
+
             print(f"🔍 Ищем дату: {target_date}")
-            
+
             filtered_schedule = []
             for item in schedule:
-                if item['date'].lower() == target_date.lower():
+                if norm_date(item['date']) == norm_date(target_date):
                     filtered_schedule.append(item)
-            
+
             print(f"✅ Найдено завтра: {len(filtered_schedule)}")
-            
+
             if not filtered_schedule:
                 bot.edit_message_text(
                     f"😕 <b>Нет расписания на завтра</b>\n\n"
@@ -829,65 +865,65 @@ def show_schedule(message, period):
                     parse_mode='HTML'
                 )
                 return
-            
+
             text = format_schedule_with_day(filtered_schedule, group, target_day, period_name)
-            
+
         else:
             period_name = "НА БЛИЖАЙШИЕ ДНИ"
-            
+
             date_weekday = {}
             first_date = all_dates[0]
             try:
-                if first_date == today_str:
+                if norm_date(first_date) == norm_date(today_str):
                     first_weekday = today_weekday
-                elif first_date == tomorrow_str:
+                elif norm_date(first_date) == norm_date(tomorrow_str):
                     first_weekday = (today_weekday + 1) % 7
                 else:
                     first_weekday = today_weekday
             except:
                 first_weekday = today_weekday
-            
+
             for i, date in enumerate(all_dates):
                 date_weekday[date] = (first_weekday + i) % 7
-            
+
             dates_dict = {}
             for item in schedule:
                 if item['date'] not in dates_dict:
                     dates_dict[item['date']] = []
                 dates_dict[item['date']].append(item)
-            
+
             text = f"📚 <b>РАСПИСАНИЕ {period_name}</b>\n"
             text += f"👥 <b>Группа {group}</b>\n"
             text += "══════════════════════\n"
-            
+
             total_count = 0
             days_ru = {0: "ПОНЕДЕЛЬНИК", 1: "ВТОРНИК", 2: "СРЕДА", 3: "ЧЕТВЕРГ",
                        4: "ПЯТНИЦА", 5: "СУББОТА", 6: "ВОСКРЕСЕНЬЕ"}
-            
+
             for date in all_dates:
                 if date in dates_dict:
                     text += f"\n📅 <b>{date}</b> <i>({days_ru[date_weekday[date]]})</i>\n"
                     text += "──────────────────\n"
-                    
+
                     sorted_items = sorted(dates_dict[date], key=lambda x: int(x['lesson_num']) if x['lesson_num'].isdigit() else 0)
-                    
+
                     for item in sorted_items:
                         total_count += 1
                         text += f"<b>{item['lesson_num']} пара:</b>\n"
                         text += f"📖 <b>{item['subject']}</b>\n"
                         text += f"👨‍🏫 {item['teacher']}\n"
                         text += f"🚪 Кабинет: {item['room']}\n"
-                        
+
                         if item['lesson_num'].isdigit():
                             lesson_time = get_lesson_time(int(item['lesson_num']), date_weekday[date])
                             if lesson_time:
                                 text += f"⏱️ {lesson_time}\n"
-                        
+
                         text += "\n"
-            
+
             text += "══════════════════════\n"
             text += f"📊 <b>Всего пар:</b> {total_count}"
-        
+
         try:
             bot.edit_message_text(text, message.chat.id, msg.message_id, parse_mode='HTML')
         except Exception as e:
