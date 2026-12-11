@@ -6,10 +6,10 @@ import time
 import sqlite3
 import hashlib
 import json
+import re
 from threading import Lock
 import requests
 from bs4 import BeautifulSoup
-import pandas as pd
 
 # ---------- ЖЁСТКАЯ ЗАЩИТА ОТ ДВОЙНОГО ЗАПУСКА ----------
 import fcntl
@@ -37,8 +37,8 @@ hard_single_instance()
 
 # Устанавливаем библиотеки
 print("🔄 Проверка и установка библиотек...")
-
-packages = ['pytelegrambotapi', 'requests', 'beautifulsoup4', 'python-dotenv', 'flask', 'apscheduler', 'pandas', 'openpyxl']
+# Добавлен cloudscraper для обхода защиты сайта
+packages = ['pytelegrambotapi', 'requests', 'beautifulsoup4', 'python-dotenv', 'flask', 'apscheduler', 'pandas', 'openpyxl', 'cloudscraper']
 for package in packages:
     try:
         __import__(package.replace('-', '_'))
@@ -216,20 +216,17 @@ init_db()
 
 # ---------- ПАРСИНГ РАСПИСАНИЯ ----------
 def norm(s):
-    """Нормализация строк для сравнения: без пробелов, в нижнем регистре"""
-    return (s or '').strip().lower().replace(' ', '')
+    """Нормализация строк для сравнения: без пробелов, тире, точек, в нижнем регистре"""
+    return (s or '').strip().lower().replace(' ', '').replace('-', '').replace('.', '')
 
 def norm_date(s):
-    """Нормализация даты: без точек, в нижнем регистре"""
-    return (s or '').lower().replace('.', '').strip()
+    """Нормализация даты: убираем точки, тире, пробелы, приводим к нижнему регистру"""
+    return (s or '').lower().replace('.', '').replace('-', '').replace(' ', '').strip()
 
 def parse_bartc_schedule():
     """
     Парсер расписания Барановичского технологического колледжа.
-    Ищет таблицу по заголовкам (Дата / Группа / Пара), а не по id,
-    потому что DataTables может менять разметку.
-    Если таблица не найдена в HTML — значит данные подгружаются через JS,
-    и нужен Playwright (см. комментарий в конце функции).
+    Использует cloudscraper для обхода защиты Cloudflare.
     """
     urls = [
         "https://bartc.by/index.php/ru/obuchayushchemusya/dnevnoe-otdelenie/tekushchee-raspisanie",
@@ -237,20 +234,49 @@ def parse_bartc_schedule():
     ]
 
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+        'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Cache-Control': 'no-cache',
+        'Pragma': 'no-cache',
+        'Sec-Ch-Ua': '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+        'Sec-Ch-Ua-Mobile': '?0',
+        'Sec-Ch-Ua-Platform': '"Windows"',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
+        'Upgrade-Insecure-Requests': '1',
     }
+
+    # Попытка использовать cloudscraper для обхода Cloudflare
+    try:
+        import cloudscraper
+        scraper = cloudscraper.create_scraper(browser={'browser': 'chrome', 'platform': 'windows', 'mobile': False})
+        use_scraper = True
+        print("✅ Используем cloudscraper для обхода защит сайта")
+    except ImportError:
+        use_scraper = False
+        print("⚠️ cloudscraper не установлен. Использую обычный requests. (Рекомендуется: pip install cloudscraper)")
 
     for url in urls:
         try:
             print(f"📡 Загрузка страницы: {url}")
-            r = requests.get(url, headers=headers, timeout=20)
+            if use_scraper:
+                r = scraper.get(url, headers=headers, timeout=20)
+            else:
+                r = requests.get(url, headers=headers, timeout=20)
+            
             r.raise_for_status()
             r.encoding = r.apparent_encoding or r.encoding or 'utf-8'
             print(f"HTTP {r.status_code}, bytes={len(r.content)}, encoding={r.encoding}")
 
-            soup = BeautifulSoup(r.text, 'html.parser')
+            # Проверка на страницу-заглушку Cloudflare
+            if "Checking your browser before accessing" in r.text or ("cloudflare" in r.text.lower() and r.status_code == 403):
+                print("❌ Обнаружена защита Cloudflare. Убедитесь, что cloudscraper установлен и работает.")
+                continue
 
-            # Ищем ВСЕ таблицы и берём ту, где есть нужные заголовки
+            soup = BeautifulSoup(r.text, 'html.parser')
             tables = soup.find_all('table')
             print(f"Найдено таблиц на странице: {len(tables)}")
 
@@ -263,9 +289,10 @@ def parse_bartc_schedule():
 
             if not target_table:
                 print(f"❌ Таблица с расписанием не найдена на {url}")
+                if "Checking your browser" not in r.text:
+                    print(f"DEBUG: Начало ответа сервера: {r.text[:500]}")
                 continue
 
-            # Парсим строки
             tbody = target_table.find('tbody')
             rows = tbody.find_all('tr') if tbody else target_table.find_all('tr')[1:]
 
@@ -296,24 +323,11 @@ def parse_bartc_schedule():
             print(f"⚠️ Ошибка при загрузке {url}: {e}")
 
     print("❌ Не удалось получить расписание ни по одному адресу")
-    # Если таблица так и не нашлась в HTML — данные рендерятся через JS.
-    # В этом случае нужен Playwright:
-    #
-    # from playwright.sync_api import sync_playwright
-    # with sync_playwright() as p:
-    #     browser = p.chromium.launch(headless=True)
-    #     page = browser.new_page()
-    #     page.goto(url, wait_until="networkidle", timeout=30000)
-    #     page.wait_for_selector("table tbody tr", timeout=15000)
-    #     html = page.content()
-    #     browser.close()
-    # soup = BeautifulSoup(html, 'html.parser')
-    #
     return None
 
 def get_schedule_from_site(group_name):
     """
-    Получает расписание для указанной группы
+    Получает расписание для указанной группы с умным поиском
     """
     print(f"\n{'='*50}")
     print(f"🔍 ИЩУ РАСПИСАНИЕ для группы: {group_name}")
@@ -322,11 +336,13 @@ def get_schedule_from_site(group_name):
     all_schedule = parse_bartc_schedule()
 
     if not all_schedule:
-        print("❌ Не удалось получить расписание")
+        print("❌ Не удалось получить расписание (сайт недоступен или заблокирован)")
         return []
 
     result = []
     target = norm(group_name)
+    
+    # 1. Точное совпадение после нормализации
     for item in all_schedule:
         if norm(item['group']) == target:
             result.append({
@@ -336,6 +352,22 @@ def get_schedule_from_site(group_name):
                 'teacher': item['teacher'],
                 'room': item['room']
             })
+            
+    # 2. Если точного совпадения нет, ищем по вхождению цифр группы (например, "гр. 119" -> "119")
+    if not result:
+        target_digits = re.findall(r'\d+', target)
+        if target_digits:
+            target_main = target_digits[0] # Берем первую группу цифр
+            for item in all_schedule:
+                item_digits = re.findall(r'\d+', norm(item['group']))
+                if item_digits and target_main in item_digits:
+                    result.append({
+                        'date': item['date'],
+                        'lesson_num': item['pair_number'],
+                        'subject': item['subject'],
+                        'teacher': item['teacher'],
+                        'room': item['room']
+                    })
 
     result.sort(key=lambda x: (norm_date(x['date']), int(x['lesson_num']) if x['lesson_num'].isdigit() else 0))
     print(f"✅ Найдено {len(result)} занятий для группы {group_name}")
@@ -634,7 +666,7 @@ def start(message):
         "• Сохранять твою группу\n"
         "• Уведомлять об изменениях в расписании (кнопка 📢 Подписка)\n\n"
         "📝 <b>Как пользоваться:</b>\n"
-        "1. Отправь номер группы (например, 301)\n"
+        "1. Отправь номер группы (например, 119)\n"
         "2. Нажимай кнопки для просмотра\n\n"
         "🎯 <b>Кнопки:</b>\n"
         "📅 Сегодня - расписание на сегодня\n"
@@ -751,7 +783,7 @@ def handle_message(message):
     else:
         group_name = (text or '').strip()
         if not group_name:
-            bot.send_message(user_id, "❌ Отправь номер группы (например, 301)")
+            bot.send_message(user_id, "❌ Отправь номер группы (например, 119)")
             return
         if save_user_group(user_id, group_name):
             bot.send_message(
@@ -800,7 +832,7 @@ def show_schedule(message, period):
     group = (get_user_group(message.chat.id) or '').strip()
 
     if not group:
-        bot.send_message(message.chat.id, "❌ Сначала отправь номер группы (например, 301)")
+        bot.send_message(message.chat.id, "❌ Сначала отправь номер группы (например, 119)")
         return
 
     msg = bot.send_message(message.chat.id, f"🔍 <b>Ищу расписание для группы {group}...</b>", parse_mode='HTML')
@@ -838,6 +870,7 @@ def show_schedule(message, period):
 
             filtered_schedule = []
             for item in schedule:
+                # Используем улучшенную нормализацию для надёжного сравнения дат
                 if norm_date(item['date']) == norm_date(target_date):
                     filtered_schedule.append(item)
 
@@ -954,7 +987,7 @@ def show_schedule(message, period):
         bot.edit_message_text(
             "😕 <b>Не удалось найти расписание.</b>\n\n"
             "Проверь номер группы или попробуй позже.\n"
-            "Возможно, сайт колледжа временно недоступен.",
+            "Возможно, сайт колледжа временно недоступен или защищён Cloudflare.",
             message.chat.id,
             msg.message_id,
             parse_mode='HTML'
@@ -969,10 +1002,6 @@ if __name__ == "__main__":
     keep_alive()
     scheduler = start_scheduler()
 
-    # КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ ПРОТИВ 409:
-    # 1) Удаляем возможный webhook — иначе polling и webhook конфликтуют
-    # 2) Сбрасываем накопленные обновления — чтобы «забытый» экземпляр
-    #    не мешал получать новые сообщения
     try:
         bot.remove_webhook()
         print("🧹 Webhook удалён (если был)")
