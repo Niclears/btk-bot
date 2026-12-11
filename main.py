@@ -15,7 +15,7 @@ import pandas as pd
 import fcntl
 
 def hard_single_instance():
-    """Убивает любые попытки запустить второй экземпляр"""
+    """Убивает любые попытки запустить второй экземпляр (в пределах контейнера)"""
     lock_file = '/tmp/bot.lock'
     try:
         fd = os.open(lock_file, os.O_CREAT | os.O_RDWR)
@@ -951,6 +951,21 @@ if __name__ == "__main__":
 
     keep_alive()
     scheduler = start_scheduler()
+
+    # КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ ПРОТИВ 409:
+    # 1) Удаляем возможный webhook — иначе polling и webhook конфликтуют
+    # 2) Сбрасываем накопленные обновления — чтобы «забытый» экземпляр
+    #    не мешал получать новые сообщения
+    try:
+        bot.remove_webhook()
+        print("🧹 Webhook удалён (если был)")
+        time.sleep(1)
+        # drop_pending_updates=True очищает очередь обновлений на стороне Telegram
+        bot.delete_webhook(drop_pending_updates=True)
+        print("🧹 Очередь обновлений очищена")
+        time.sleep(1)
+    except Exception as e:
+        print(f"⚠️ Не удалось очистить webhook/обновления: {e}")
 
     print("✅ Бот готов к работе!")
     print("📱 Найди своего бота в Telegram и отправь /start")
