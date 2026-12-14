@@ -91,6 +91,9 @@ bot = telebot.TeleBot(BOT_TOKEN)
 # ---------- Твой Telegram ID ----------
 YOUR_USER_ID = 1702505914
 
+# ---------- ГРУППА ПО УМОЛЧАНИЮ ----------
+DEFAULT_GROUP = "401"
+
 # ---------- НАСТРОЙКИ ----------
 NOTIFICATIONS_ENABLED = True
 subscribed_users = set()
@@ -214,7 +217,7 @@ def get_user_group(user_id):
 
 init_db()
 
-# ---------- ПАРСИНГ РАСПИСАНИЯ (ТВОЙ КОД) ----------
+# ---------- ПАРСИНГ РАСПИСАНИЯ ----------
 def parse_bartc_schedule():
     """
     Парсер расписания Барановичского технологического колледжа
@@ -585,8 +588,9 @@ def start(message):
         "• Сохранять твою группу\n"
         "• Уведомлять об изменениях в расписании (кнопка 📢 Подписка)\n\n"
         "📝 <b>Как пользоваться:</b>\n"
-        "1. Отправь номер группы (например, 301)\n"
-        "2. Нажимай кнопки для просмотра\n\n"
+        "1. По умолчанию показываю расписание для группы <b>401</b>\n"
+        "2. Отправь другой номер группы, чтобы сохранить его\n"
+        "3. Нажимай кнопки для просмотра\n\n"
         "🎯 <b>Кнопки:</b>\n"
         "📅 Сегодня - расписание на сегодня\n"
         "📆 Завтра - расписание на завтра\n"
@@ -700,10 +704,14 @@ def handle_message(message):
     elif text == '📢 Подписка':
         show_subscription_menu(message)
     else:
-        if save_user_group(user_id, text):
+        group_name = (text or '').strip()
+        if not group_name:
+            bot.send_message(user_id, "❌ Отправь номер группы (например, 401)")
+            return
+        if save_user_group(user_id, group_name):
             bot.send_message(
                 user_id,
-                f"✅ <b>Группа {text} сохранена!</b>\n\nТеперь нажимай кнопки для просмотра расписания",
+                f"✅ <b>Группа {group_name} сохранена!</b>\n\nТеперь нажимай кнопки для просмотра расписания",
                 parse_mode='HTML'
             )
         else:
@@ -721,7 +729,7 @@ def show_help(message):
     help_text = (
         "ℹ️ <b>ПОМОЩЬ ПО БОТУ</b>\n\n"
         "📌 <b>Основные команды:</b>\n"
-        "• <b>Отправь номер группы</b> - сохранить группу\n"
+        "• <b>Отправь номер группы</b> - сохранить группу (по умолчанию 401)\n"
         "• <b>📅 Сегодня</b> - расписание на сегодня\n"
         "• <b>📆 Завтра</b> - расписание на завтра\n"
         "• <b>📚 Неделя</b> - всё расписание\n"
@@ -744,11 +752,8 @@ def show_schedule(message, period):
     except:
         pass
     
-    group = get_user_group(message.chat.id)
-    
-    if not group:
-        bot.send_message(message.chat.id, "❌ Сначала отправь номер группы")
-        return
+    # ГРУППА ПО УМОЛЧАНИЮ 401, если у пользователя не сохранена
+    group = (get_user_group(message.chat.id) or '').strip() or DEFAULT_GROUP
 
     msg = bot.send_message(message.chat.id, f"🔍 <b>Ищу расписание для группы {group}...</b>", parse_mode='HTML')
 
